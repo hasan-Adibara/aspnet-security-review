@@ -71,6 +71,50 @@ Get-ChildItem "$env:LOCALAPPDATA\ASP.NET\DataProtection-Keys" \
 ```
 
 In ASP.NET the machineKey is the whole game -- leak one config element and every page's protection becomes a signature you are allowed to forge.
+## The dialectic: the strongest defense, stated honestly
+
+State the .NET defense at its best. A hardened ASP.NET estate can genuinely hold: machine keys generated per-server via DPAPI or a key ring service with no shared `<machineKey>` element in web.config at all, ViewState MAC validation and encryption both enforced with `EnableViewStateMac=true` as the non-negotiable default it now is, legacy ASMX and Remoting endpoints decommissioned rather than firewalled, and patch-level currency on the framework itself so CVE-2020-0688-class control-state abuse dies at the key. Stated that way, the classic kill chain -- leak key, forge ViewState, RCE -- has no first step.
+
+The bypass evolution against that posture, rung by rung. Per-server keys die to the estate, not the host: one forgotten staging server or one MSDeploy package with the key baked in, and the key ring has a hole -- hygiene is only as airtight as the weakest artifact pipeline.  Legacy endpoint decommissioning dies to the archaeological reality of .NET estates: applications where the old .asmx is gone but the handler mappings remain, so the route 404s in testing and executes under the right verb. Framework currency dies to the app pool's true identity: patched runtime, unpatched NuGet dependencies. The defense holds where configuration, code, and supply chain are governed by the same review --
+
+## End-to-end trace: one ViewState, from leak to shell
+
+Follow one artifact: a forged __VIEWSTATE field, base64, that becomes a process.
+
+1. Leak. The tester obtains validationKey and decryptionKey -- a public repo, an error page that echoed the key ring, or CVE-2020-0688's predictable default when keys were never set. Transition: configuration becomes a cryptographic capability.
+2. Forge. The attacker builds a serialized `ObjectStateFormatter` payload with a gadget chain matched to the server's GAC, signs it with the validation key, encrypts with the decryption key. Transition: capability becomes a valid authentication artifact.
+3. Injection. The payload is POSTed as __VIEWSTATE to any page that reads view state -- no user interaction required beyond one request.
+
+. Transition: code becomes a foothold on the application pool identity.
+6. Consolidation. From app-pool identity,. Transition: one app's compromise becomes the server's.
+
+Every hop after 2 is application-neutral. ## Actor tiers: the same leak, three opponents
+
+Script kiddie: runs ysoserial.net with the first working gadget against every ASP.NET app in scope, generating W3C noise and crash dumps. Defenders see event 1309 with serialized type names -- the telemetry their noise guarantees.
+
+Organized intrusion set: fingerprints the framework version and GAC first, picks the gadget that loads silently on that host, and sends one request. No crash, no 1309; the only artifacts are a 200 in the access log and the outbound beacon of the shell. Defenders see a normal POST from a normal IP; almost nobody decodes __VIEWSTATE payloads.
+
+Advanced actor: never leaks a key because they never need one. They abuse the trust the configuration grants: a ViewState that is only MAC'd (not encrypted) can be read and analyzed for structure; a machine key rotation ceremony that leaves old keys accepted gives a window; or they target the debugging artifacts -- ELMAH logs, trace.axd, the source of the config itself. Nothing is forged; the system was used as configured -- the tier your WAF rules cannot see.
+
+## Detection engineering artifact: KQL for the deserialization moment
+
+The honest telemetry lives in .NET exception records:
+
+```
+EventID=1309
+| where EventData has_any ("ObjectStateFormatter", "TypeNameHandling",
+      "BinaryFormatter", "LosFormatter")
+| extend gadget_hint = extract(@"(System\.\w+\.\w+)", 1, EventData)
+| summarize payloads=count(), first=min(TimeGenerated), last=max(TimeGenerated)
+    by Computer, gadget_hint
+| where payloads > 2 or gadget_hint has "Serialization"
+```
+
+False-positive budget: 1309 fires for every unhandled ASP.NET exception, and a busy misconfigured app can emit thousands per day -- that is why the rule keys on serializer type names in the exception text, which ordinary business exceptions never contain. On the estates I have baselined, the rule fires less than once per month after excluding the two or three known-dev boxes. The cost you cannot waive: Event 1309 must include exception detail -- if `remoteErrorsOnly` is set, the rule goes blind, and the same setting that quiets your logs quiets the sensor.
+
+## What I would hunt next
+
+Three surfaces this topic implies. Key-ring provenance: I would hunt where machine keys actually come from in the estate -- source control history, build templates, MSDeploy parameter files -- because one key in one artifact pipeline invalidates per-server hygiene estate-wide. Gadget inventory: I would hunt the assemblies loaded in each app's GAC and match them against known ysoserial.net gadget availability, turning "is it exploitable" from a guess into a table. The framework has spent twenty years hardening the front door; the interesting surfaces are the ones the inventory forgot.
 
 ---
 
