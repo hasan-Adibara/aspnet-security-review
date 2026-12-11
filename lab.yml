@@ -1,0 +1,28 @@
+# Lab: ASP.NET configuration audit
+# Scope: audit config files from your own lab apps. The POC is read-only
+# and never touches a host.
+#
+# The audit runs on any Windows box with PowerShell 5.1+ (or pwsh 7):
+#   powershell -File v5-poc/aspnet-security-review-poc.ps1 -Mode sample
+#   -> 8 findings (3 HIGH, 4 MED, 1 LOW); exit 1 on HIGH
+#
+# To audit a real config you control:
+#   powershell -File v5-poc/aspnet-security-review-poc.ps1 -Path .\web.config
+#
+# Docker cannot run classic ASP.NET, but the auditor only needs the XML.
+# This compose service serves a vulnerable web.config so the audit can be
+# demonstrated on any OS (fetch the file, then run the POC against it):
+#   docker compose -f v5-lab/aspnet-security-review-lab.yml up -d
+#   curl -s http://127.0.0.1:8081/web.config -o /tmp/web.config
+#   powershell -File v5-poc/aspnet-security-review-poc.ps1 -Path /tmp/web.config
+#
+# Full VM option (optional, 20 min): a Windows Server VM with IIS + ASP.NET
+# 4.8 feature, deploy any WebForms sample app, then audit its web.config.
+# Budget for the docker path: under 5 minutes.
+services:
+  config-server:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./aspnet-security-review-config/web.config:/usr/share/nginx/html/web.config:ro
+    ports:
+      - "127.0.0.1:8081:80"
